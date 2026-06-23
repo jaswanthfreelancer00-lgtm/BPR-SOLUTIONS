@@ -1,0 +1,900 @@
+{
+  "name": "bpr-attendance",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {import { useState, useEffect, useCallback, useRef } from "react";
+import * as XLSX from "xlsx";
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const SC = { bg: "#0B1120", surface: "#111827", card: "#1A2332", border: "#1E3A5F", borderLight: "#263A52", text: "#E8F0FE", muted: "#64748B", accent: "#38BDF8", accentDark: "#0EA5E9", green: "#10B981", red: "#EF4444", yellow: "#F59E0B", purple: "#8B5CF6", orange: "#F97316", pink: "#EC4899" };
+const STATUS_COLORS = { "Not Started": "#6B7280", "In Progress": "#3B82F6", "Completed": "#10B981", "On Hold": "#F59E0B" };
+const PRIORITY_C    = { High: "#EF4444", Medium: "#F97316", Low: "#22C55E" };
+const DEPTS = ["Engineering","GIS","OSP","Permits","PLA","BIM","LiDAR","As-Builts","Management","Admin"];
+
+const SEED_EMPLOYEES = [
+  { id:"EMP001", name:"Jaswanth Kumar",  email:"jaswanth@bprsolutions.in",  mobile:"9876543210", department:"Engineering", role:"manager",  password:"admin123",  doj:"2023-01-01", designation:"Co-Founder & OSP Lead", address:"Visakhapatnam, AP", emergency:"9876540000", photo:"" },
+  { id:"EMP002", name:"Priya Sharma",    email:"priya@bprsolutions.in",     mobile:"9876543211", department:"GIS",         role:"employee", password:"priya123",  doj:"2023-03-15", designation:"GIS Engineer",            address:"Hyderabad, TS",       emergency:"9876540001", photo:"" },
+  { id:"EMP003", name:"Ravi Teja",       email:"ravi@bprsolutions.in",      mobile:"9876543212", department:"OSP",         role:"employee", password:"ravi123",   doj:"2023-04-01", designation:"OSP Designer",            address:"Vijayawada, AP",      emergency:"9876540002", photo:"" },
+  { id:"EMP004", name:"Anitha Reddy",    email:"anitha@bprsolutions.in",    mobile:"9876543213", department:"Permits",     role:"employee", password:"anitha123", doj:"2024-01-10", designation:"Permits Engineer",        address:"Guntur, AP",          emergency:"9876540003", photo:"" },
+  { id:"EMP005", name:"Kiran Babu",      email:"kiran@bprsolutions.in",     mobile:"9876543214", department:"PLA",         role:"employee", password:"kiran123",  doj:"2024-02-20", designation:"PLA Analyst",             address:"Tirupati, AP",        emergency:"9876540004", photo:"" },
+  { id:"EMP006", name:"Sneha Varma",     email:"sneha@bprsolutions.in",     mobile:"9876543215", department:"BIM",         role:"employee", password:"sneha123",  doj:"2024-06-01", designation:"BIM Modeler",             address:"Nellore, AP",         emergency:"9876540005", photo:"" },
+];
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+const todayStr = () => new Date().toISOString().split("T")[0];
+const nowTime  = () => new Date().toTimeString().slice(0,8);
+const calcHrs  = (ci,co) => { if(!ci||!co) return 0; const d=(new Date(`1970-01-01T${co}`)-new Date(`1970-01-01T${ci}`))/3600000; return Math.max(0,parseFloat(d.toFixed(2))); };
+const initials = (name) => name.split(" ").map(w=>w[0]).join("").slice(0,2).toUpperCase();
+const avatarColor = (id) => { const cols=["#3B82F6","#10B981","#F59E0B","#8B5CF6","#EF4444","#EC4899","#06B6D4","#F97316"]; return cols[parseInt(id.replace(/\D/g,""),10)%cols.length]; };
+const load = (k,def) => { try{const v=localStorage.getItem(k);return v?JSON.parse(v):def;}catch{return def;} };
+const save = (k,v) => localStorage.setItem(k,JSON.stringify(v));
+
+// ── Main App ──────────────────────────────────────────────────────────────────
+export default function App() {
+  const [employees,  setEmployees]  = useState(() => load("bpr2_employees", SEED_EMPLOYEES));
+  const [attendance, setAttendance] = useState(() => load("bpr2_attendance", []));
+  const [tasks,      setTasks]      = useState(() => load("bpr2_tasks", []));
+  const [currentUser, setCurrentUser] = useState(null);
+  const [view,  setView]  = useState("dashboard");
+  const [toast, setToast] = useState(null);
+  const [loginForm, setLoginForm] = useState({ id:"", password:"" });
+  const [loginErr,  setLoginErr]  = useState("");
+  const [liveTime,  setLiveTime]  = useState(new Date());
+  const [modals,    setModals]    = useState({ task:false, addEmp:false, editEmp:null, viewEmp:null });
+  const [newTask,   setNewTask]   = useState({ project:"", task:"", assignTo:"", priority:"Medium", deadline:"", notes:"" });
+  const [empForm,   setEmpForm]   = useState({});
+  const [exportFmt, setExportFmt] = useState("xlsx");
+  const [filterDept, setFilterDept] = useState("All");
+  const [liveFilter, setLiveFilter] = useState("All");
+  const liveRef = useRef(null);
+
+  useEffect(()=>{ save("bpr2_employees",employees); },[employees]);
+  useEffect(()=>{ save("bpr2_attendance",attendance); },[attendance]);
+  useEffect(()=>{ save("bpr2_tasks",tasks); },[tasks]);
+
+  // Live clock — refreshes every 30s for manager live board
+  useEffect(()=>{ const t=setInterval(()=>setLiveTime(new Date()),30000); return()=>clearInterval(t); },[]);
+
+  const showToast=(msg,type="success")=>{ setToast({msg,type}); setTimeout(()=>setToast(null),3200); };
+
+  // ── Auth ──────────────────────────────────────────────────────────────────
+  const login=()=>{
+    const emp=employees.find(e=>e.id===loginForm.id.trim()&&e.password===loginForm.password);
+    if(!emp) return setLoginErr("Invalid Employee ID or password.");
+    setCurrentUser(emp); setLoginErr(""); setView("dashboard");
+  };
+  const logout=()=>{ setCurrentUser(null); setView("dashboard"); setLoginForm({id:"",password:""}); };
+
+  // ── Attendance ─────────────────────────────────────────────────────────────
+  const todayRecord = attendance.find(a=>a.empId===currentUser?.id&&a.date===todayStr());
+  const isLate=()=>{ const n=new Date(); return n.getHours()>9||(n.getHours()===9&&n.getMinutes()>30); };
+
+  const checkIn=()=>{
+    if(todayRecord) return showToast("Already checked in today.","warn");
+    setAttendance(p=>[...p,{ id:Date.now(), empId:currentUser.id, empName:currentUser.name, dept:currentUser.department, date:todayStr(), checkIn:nowTime(), checkOut:null, hours:0, late:isLate() }]);
+    showToast("✅ Checked in successfully!");
+  };
+  const checkOut=()=>{
+    if(!todayRecord) return showToast("You haven't checked in yet.","warn");
+    if(todayRecord.checkOut) return showToast("Already checked out.","warn");
+    const co=nowTime();
+    setAttendance(p=>p.map(r=>r.id===todayRecord.id?{...r,checkOut:co,hours:calcHrs(r.checkIn,co)}:r));
+    showToast("👋 Checked out. See you tomorrow!");
+  };
+
+  // ── Tasks ──────────────────────────────────────────────────────────────────
+  const addTask=()=>{
+    if(!newTask.project||!newTask.task||!newTask.assignTo||!newTask.deadline) return showToast("Fill all required fields.","warn");
+    setTasks(p=>[...p,{ id:Date.now(), ...newTask, assignedBy:currentUser.name, status:"Not Started", createdAt:todayStr(), updatedAt:todayStr() }]);
+    closeModal("task"); setNewTask({project:"",task:"",assignTo:"",priority:"Medium",deadline:"",notes:""});
+    showToast("📋 Task assigned!");
+  };
+  const updateStatus=(taskId,status)=>{
+    setTasks(p=>p.map(t=>t.id===taskId?{...t,status,updatedAt:todayStr()}:t));
+    showToast(`Status → "${status}"`);
+  };
+  const deleteTask=(id)=>{ setTasks(p=>p.filter(t=>t.id!==id)); showToast("Task deleted","warn"); };
+
+  // ── Employees (manager) ────────────────────────────────────────────────────
+  const openAddEmp=()=>{ setEmpForm({ id:`EMP${String(employees.length+1).padStart(3,"0")}`, name:"", email:"", mobile:"", department:"GIS", role:"employee", password:"", doj:todayStr(), designation:"", address:"", emergency:"", photo:"" }); setModals(m=>({...m,addEmp:true})); };
+  const saveNewEmp=()=>{
+    if(!empForm.name||!empForm.id||!empForm.password) return showToast("Name, ID and password required.","warn");
+    if(employees.find(e=>e.id===empForm.id)) return showToast("Employee ID already exists.","warn");
+    setEmployees(p=>[...p,empForm]); closeModal("addEmp"); showToast("👤 Employee added!");
+  };
+  const saveEditEmp=()=>{
+    setEmployees(p=>p.map(e=>e.id===empForm.id?empForm:e));
+    closeModal("editEmp"); showToast("✏️ Employee updated!");
+  };
+  const deleteEmp=(id)=>{ if(id===currentUser.id) return showToast("Cannot delete yourself.","warn"); setEmployees(p=>p.filter(e=>e.id!==id)); showToast("Employee removed","warn"); };
+
+  const closeModal=(k)=>setModals(m=>({...m,[k]:k==="editEmp"||k==="viewEmp"?null:false}));
+
+  // ── Derived Data ───────────────────────────────────────────────────────────
+  const todayAtt   = attendance.filter(a=>a.date===todayStr());
+  const presentIds = todayAtt.filter(a=>a.checkIn).map(a=>a.empId);
+  const myTasks    = tasks.filter(t=>t.assignTo===currentUser?.id);
+
+  // ── Export ─────────────────────────────────────────────────────────────────
+  const exportData=useCallback(()=>{
+    const rows=attendance.map(a=>{
+      const et=tasks.filter(t=>t.assignTo===a.empId&&t.createdAt===a.date);
+      return{ Date:a.date,Employee_ID:a.empId,Name:a.empName,Department:a.dept||"",Check_In:a.checkIn||"-",Check_Out:a.checkOut||"-",Hours:a.hours||0,Late:a.late?"Yes":"No",Projects:et.map(t=>t.project).join("; ")||"-",Tasks:et.map(t=>t.task).join("; ")||"-",Status:et.map(t=>t.status).join("; ")||"-" };
+    });
+    if(exportFmt==="xlsx"||exportFmt==="csv"){
+      const wb=XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(rows),"Attendance");
+      XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(tasks.map(t=>({ Task_ID:t.id,Project:t.project,Task:t.task,Assigned_To:t.assignTo,Assigned_By:t.assignedBy,Priority:t.priority,Deadline:t.deadline,Status:t.status,Notes:t.notes||"" }))),"Tasks");
+      XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(employees.map(e=>({ ID:e.id,Name:e.name,Email:e.email,Mobile:e.mobile,Department:e.department,Designation:e.designation,Role:e.role,DOJ:e.doj,Address:e.address }))),"Employees");
+      XLSX.writeFile(wb,exportFmt==="csv"?`BPR_Report_${todayStr()}.csv`:`BPR_Report_${todayStr()}.xlsx`);
+      showToast(`📥 Exported as ${exportFmt.toUpperCase()}`);
+    } else {
+      const html=`<html><head><title>BPR Report ${todayStr()}</title><style>body{font-family:Arial,sans-serif;font-size:11px;color:#111}h2{color:#1e3a5f}table{border-collapse:collapse;width:100%;margin-bottom:24px}th,td{border:1px solid #ccc;padding:5px 8px;text-align:left}th{background:#1e3a5f;color:#fff}</style></head><body><h2>BPR Solutions — Daily Report (${todayStr()})</h2><h3>Attendance</h3><table><tr>${Object.keys(rows[0]||{}).map(k=>`<th>${k}</th>`).join("")}</tr>${rows.map(r=>`<tr>${Object.values(r).map(v=>`<td>${v}</td>`).join("")}</tr>`).join("")}</table></body></html>`;
+      const w=window.open("","_blank"); w.document.write(html); w.document.close(); w.print();
+    }
+  },[attendance,tasks,employees,exportFmt]);
+
+  if(!currentUser) return <LoginScreen loginForm={loginForm} setLoginForm={setLoginForm} login={login} err={loginErr} setErr={setLoginErr} />;
+
+  const isManager=currentUser.role==="manager";
+
+  // ── RENDER ────────────────────────────────────────────────────────────────
+  return (
+    <div style={{minHeight:"100vh",background:SC.bg,color:SC.text,fontFamily:"'Inter',system-ui,sans-serif",display:"flex"}}>
+
+      {/* Toast */}
+      {toast&&<div style={{position:"fixed",top:20,right:20,zIndex:9999,background:toast.type==="warn"?"#78350F":"#064E3B",color:"#fff",padding:"12px 22px",borderRadius:10,boxShadow:"0 8px 30px rgba(0,0,0,.5)",fontSize:14,fontWeight:500,maxWidth:320,lineHeight:1.4}}>{toast.msg}</div>}
+
+      {/* ── SIDEBAR ── */}
+      <Sidebar currentUser={currentUser} view={view} setView={setView} logout={logout} isManager={isManager} liveTime={liveTime} />
+
+      {/* ── CONTENT ── */}
+      <div style={{flex:1,padding:"32px 36px",minHeight:"100vh",overflowY:"auto"}}>
+
+        {/* ════ MANAGER DASHBOARD ════ */}
+        {view==="dashboard"&&isManager&&<ManagerDashboard employees={employees} attendance={attendance} tasks={tasks} todayAtt={todayAtt} presentIds={presentIds} liveTime={liveTime} liveFilter={liveFilter} setLiveFilter={setLiveFilter} />}
+
+        {/* ════ EMPLOYEE DASHBOARD ════ */}
+        {view==="dashboard"&&!isManager&&<EmployeeDashboard currentUser={currentUser} todayRecord={todayRecord} checkIn={checkIn} checkOut={checkOut} myTasks={myTasks} updateStatus={updateStatus} employees={employees} />}
+
+        {/* ════ ATTENDANCE ════ */}
+        {view==="attendance"&&(
+          <div>
+            <SectionHeader title="Attendance Records" sub={isManager?"Full team attendance log":"Your attendance history"} />
+            {!isManager&&(
+              <CheckInBar todayRecord={todayRecord} checkIn={checkIn} checkOut={checkOut} />
+            )}
+            <AttendanceTable rows={isManager?[...attendance].sort((a,b)=>b.date.localeCompare(a.date)):attendance.filter(a=>a.empId===currentUser.id).sort((a,b)=>b.date.localeCompare(a.date))} employees={employees} tasks={tasks} />
+          </div>
+        )}
+
+        {/* ════ WORK ALLOCATION ════ */}
+        {view==="tasks"&&(
+          <div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:24}}>
+              <SectionHeader title="Work Allocation" sub={isManager?"Assign and manage all tasks":"Tasks assigned to your team"} />
+              {isManager&&<Btn label="＋ Assign Task" onClick={()=>setModals(m=>({...m,task:true}))} color={SC.accent} textColor="#0B1120" />}
+            </div>
+            <TaskBoard tasks={isManager?tasks:tasks.filter(t=>t.assignTo===currentUser.id)} employees={employees} isManager={isManager} deleteTask={deleteTask} updateStatus={updateStatus} />
+          </div>
+        )}
+
+        {/* ════ MY WORKSTATION (employee) ════ */}
+        {view==="workstation"&&!isManager&&(
+          <div>
+            <SectionHeader title="My Workstation" sub="Your tasks, status and today's activity" />
+            <CheckInBar todayRecord={todayRecord} checkIn={checkIn} checkOut={checkOut} />
+            <div style={{marginTop:24}}>
+              <div style={{fontWeight:600,color:SC.muted,fontSize:13,marginBottom:14,letterSpacing:1,textTransform:"uppercase"}}>My Assigned Tasks</div>
+              {myTasks.length===0
+                ?<EmptyCard msg="No tasks assigned yet. Check back soon!" />
+                :<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(320px,1fr))",gap:16}}>
+                  {myTasks.map(t=><TaskCard key={t.id} task={t} employees={employees} isManager={false} updateStatus={updateStatus} deleteTask={deleteTask} />)}
+                </div>
+              }
+            </div>
+            <div style={{marginTop:32}}>
+              <div style={{fontWeight:600,color:SC.muted,fontSize:13,marginBottom:14,letterSpacing:1,textTransform:"uppercase"}}>My Attendance History (Last 10)</div>
+              <AttendanceTable rows={attendance.filter(a=>a.empId===currentUser.id).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,10)} employees={employees} tasks={tasks} compact />
+            </div>
+          </div>
+        )}
+
+        {/* ════ EMPLOYEES (manager) ════ */}
+        {view==="employees"&&isManager&&(
+          <div>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:24,flexWrap:"wrap",gap:12}}>
+              <SectionHeader title="Employee Management" sub="Add, view and manage all team members" />
+              <div style={{display:"flex",gap:10,alignItems:"center"}}>
+                <select value={filterDept} onChange={e=>setFilterDept(e.target.value)} style={{...inputSt,width:160,padding:"8px 12px"}}>
+                  <option value="All">All Departments</option>
+                  {DEPTS.map(d=><option key={d}>{d}</option>)}
+                </select>
+                <Btn label="＋ Add Employee" onClick={openAddEmp} color={SC.green} textColor="#fff" />
+              </div>
+            </div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(280px,1fr))",gap:16}}>
+              {employees.filter(e=>filterDept==="All"||e.department===filterDept).map(emp=>{
+                const rec=todayAtt.find(a=>a.empId===emp.id);
+                const present=!!rec?.checkIn;
+                const empTasks=tasks.filter(t=>t.assignTo===emp.id&&t.status==="In Progress");
+                return(
+                  <div key={emp.id} style={{background:SC.card,border:`1px solid ${present?"#10B98133":"#EF444433"}`,borderRadius:14,padding:20,transition:"box-shadow .2s"}}>
+                    <div style={{display:"flex",justifyContent:"space-between",marginBottom:12}}>
+                      <Avatar name={emp.name} id={emp.id} size={48} />
+                      <Badge text={present?"● Present":"● Absent"} color={present?SC.green:SC.red} />
+                    </div>
+                    <div style={{fontWeight:700,color:SC.text,fontSize:16}}>{emp.name}</div>
+                    <div style={{fontSize:12,color:SC.accent,marginTop:2}}>{emp.designation}</div>
+                    <div style={{fontSize:12,color:SC.muted,marginTop:2}}>{emp.id} · {emp.department}</div>
+                    <div style={{display:"flex",flexWrap:"wrap",gap:6,marginTop:10}}>
+                      <span style={{fontSize:11,color:SC.muted}}>📱 {emp.mobile}</span>
+                    </div>
+                    {rec&&<div style={{marginTop:8,fontSize:12,color:"#94A3B8"}}>In: {rec.checkIn}{rec.checkOut?` · Out: ${rec.checkOut}`:` · ${rec.hours?rec.hours+"h ":" "}Active`}</div>}
+                    {empTasks.length>0&&<div style={{marginTop:6,fontSize:11,color:SC.yellow}}>⚡ {empTasks.length} task{empTasks.length>1?"s":""} In Progress</div>}
+                    <div style={{display:"flex",gap:8,marginTop:14}}>
+                      <Btn label="View" onClick={()=>{setEmpForm({...emp});setModals(m=>({...m,viewEmp:emp.id}));}} color={SC.borderLight} textColor={SC.text} small />
+                      <Btn label="Edit" onClick={()=>{setEmpForm({...emp});setModals(m=>({...m,editEmp:emp.id}));}} color={SC.accent+"22"} textColor={SC.accent} small />
+                      {emp.id!==currentUser.id&&<Btn label="Del" onClick={()=>deleteEmp(emp.id)} color={SC.red+"22"} textColor={SC.red} small />}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* ════ REPORTS ════ */}
+        {view==="reports"&&isManager&&(
+          <div>
+            <SectionHeader title="Reports & Export" sub="Download attendance linked to tasks" />
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(180px,1fr))",gap:16,marginBottom:28}}>
+              {[
+                {l:"Attendance Logs",v:attendance.length,c:SC.accent},
+                {l:"Total Tasks",v:tasks.length,c:SC.purple},
+                {l:"Completion Rate",v:tasks.length?Math.round(tasks.filter(t=>t.status==="Completed").length/tasks.length*100)+"%":"—",c:SC.green},
+                {l:"Avg Daily Hours",v:(()=>{const h=attendance.filter(a=>a.hours>0);return h.length?(h.reduce((s,a)=>s+a.hours,0)/h.length).toFixed(1)+"h":"—"})(),c:SC.yellow},
+                {l:"Late Mark Count",v:attendance.filter(a=>a.late).length,c:SC.red},
+                {l:"Active Today",v:todayAtt.filter(a=>a.checkIn&&!a.checkOut).length,c:SC.orange},
+              ].map(s=>(
+                <div key={s.l} style={{background:SC.card,border:`1px solid ${s.c}33`,borderRadius:12,padding:"18px 20px"}}>
+                  <div style={{fontSize:28,fontWeight:800,color:s.c}}>{s.v}</div>
+                  <div style={{fontSize:12,color:SC.muted,marginTop:4}}>{s.l}</div>
+                </div>
+              ))}
+            </div>
+            <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:12,padding:28,maxWidth:520,marginBottom:28}}>
+              <div style={{fontWeight:700,color:SC.text,fontSize:17,marginBottom:4}}>Export Daily Report</div>
+              <div style={{color:SC.muted,fontSize:13,marginBottom:20}}>Excel has 3 sheets: Attendance (linked to tasks), Tasks, Employees.</div>
+              <div style={{marginBottom:18}}>
+                <label style={{fontSize:13,color:"#94A3B8",display:"block",marginBottom:8}}>Format</label>
+                <div style={{display:"flex",gap:10}}>
+                  {["xlsx","csv","pdf"].map(f=><button key={f} onClick={()=>setExportFmt(f)} style={{padding:"10px 20px",border:"none",borderRadius:8,cursor:"pointer",fontWeight:700,fontSize:14,background:exportFmt===f?SC.accent:SC.borderLight,color:exportFmt===f?"#0B1120":SC.muted}}>{f.toUpperCase()}</button>)}
+                </div>
+              </div>
+              <button onClick={exportData} style={{width:"100%",padding:"13px",background:SC.green,border:"none",borderRadius:8,color:"#fff",fontWeight:700,cursor:"pointer",fontSize:15}}>⬇ Export {exportFmt.toUpperCase()} — {todayStr()}</button>
+            </div>
+            <div>
+              <div style={{fontWeight:600,color:SC.muted,fontSize:13,marginBottom:14,letterSpacing:1,textTransform:"uppercase"}}>Today's Full Report</div>
+              <AttendanceTable rows={todayAtt} employees={employees} tasks={tasks} />
+            </div>
+          </div>
+        )}
+
+        {/* ════ MY PROFILE (employee) ════ */}
+        {view==="profile"&&(
+          <div>
+            <SectionHeader title="My Profile" sub="Your account details" />
+            <ProfileCard emp={currentUser} tasks={myTasks} attendance={attendance.filter(a=>a.empId===currentUser.id)} />
+          </div>
+        )}
+
+      </div>
+
+      {/* ── MODALS ── */}
+      {modals.task&&(
+        <Modal title="Assign New Task" onClose={()=>closeModal("task")}>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+            <FormField label="Project Name *" span={2}><input value={newTask.project} onChange={e=>setNewTask(p=>({...p,project:e.target.value}))} placeholder="e.g. BEAD FTTH Phase 1" style={inputSt} /></FormField>
+            <FormField label="Task Name *" span={2}><input value={newTask.task} onChange={e=>setNewTask(p=>({...p,task:e.target.value}))} placeholder="e.g. HLD Design — Zone A" style={inputSt} /></FormField>
+            <FormField label="Assign To *">
+              <select value={newTask.assignTo} onChange={e=>setNewTask(p=>({...p,assignTo:e.target.value}))} style={inputSt}>
+                <option value="">— Select —</option>
+                {employees.filter(e=>e.role==="employee").map(e=><option key={e.id} value={e.id}>{e.name} ({e.department})</option>)}
+              </select>
+            </FormField>
+            <FormField label="Priority">
+              <select value={newTask.priority} onChange={e=>setNewTask(p=>({...p,priority:e.target.value}))} style={inputSt}>
+                {["High","Medium","Low"].map(p=><option key={p}>{p}</option>)}
+              </select>
+            </FormField>
+            <FormField label="Deadline *" span={2}><input type="date" value={newTask.deadline} onChange={e=>setNewTask(p=>({...p,deadline:e.target.value}))} style={inputSt} /></FormField>
+            <FormField label="Notes" span={2}><textarea value={newTask.notes} onChange={e=>setNewTask(p=>({...p,notes:e.target.value}))} rows={2} placeholder="Optional instructions..." style={{...inputSt,resize:"vertical"}} /></FormField>
+          </div>
+          <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:16}}>
+            <Btn label="Cancel" onClick={()=>closeModal("task")} color={SC.borderLight} textColor={SC.muted} />
+            <Btn label="Assign Task" onClick={addTask} color={SC.accent} textColor="#0B1120" />
+          </div>
+        </Modal>
+      )}
+
+      {(modals.addEmp||modals.editEmp)&&(
+        <Modal title={modals.addEmp?"Add New Employee":"Edit Employee"} onClose={()=>{closeModal("addEmp");closeModal("editEmp");}} wide>
+          <EmpFormFields form={empForm} setForm={setEmpForm} isNew={!!modals.addEmp} />
+          <div style={{display:"flex",gap:10,justifyContent:"flex-end",marginTop:20}}>
+            <Btn label="Cancel" onClick={()=>{closeModal("addEmp");closeModal("editEmp");}} color={SC.borderLight} textColor={SC.muted} />
+            <Btn label={modals.addEmp?"Add Employee":"Save Changes"} onClick={modals.addEmp?saveNewEmp:saveEditEmp} color={SC.green} textColor="#fff" />
+          </div>
+        </Modal>
+      )}
+
+      {modals.viewEmp&&(
+        <Modal title="Employee Profile" onClose={()=>closeModal("viewEmp")} wide>
+          {(()=>{
+            const emp=employees.find(e=>e.id===modals.viewEmp);
+            if(!emp) return null;
+            const empTasks=tasks.filter(t=>t.assignTo===emp.id);
+            const empAtt=attendance.filter(a=>a.empId===emp.id);
+            const rec=todayAtt.find(a=>a.empId===emp.id);
+            return <ProfileCard emp={emp} tasks={empTasks} attendance={empAtt} todayRec={rec} />;
+          })()}
+          <div style={{marginTop:16,textAlign:"right"}}>
+            <Btn label="Close" onClick={()=>closeModal("viewEmp")} color={SC.borderLight} textColor={SC.muted} />
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ── Manager Dashboard ─────────────────────────────────────────────────────────
+function ManagerDashboard({employees,attendance,tasks,todayAtt,presentIds,liveTime,liveFilter,setLiveFilter}){
+  const absentIds=employees.filter(e=>!presentIds.includes(e.id));
+  const activeNow=todayAtt.filter(a=>a.checkIn&&!a.checkOut);
+
+  const filteredLive=(()=>{
+    if(liveFilter==="Present") return employees.filter(e=>presentIds.includes(e.id));
+    if(liveFilter==="Absent") return employees.filter(e=>!presentIds.includes(e.id));
+    if(liveFilter==="Active") return employees.filter(e=>activeNow.find(a=>a.empId===e.id));
+    return employees;
+  })();
+
+  return(
+    <div>
+      {/* Header */}
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:28,flexWrap:"wrap",gap:12}}>
+        <div>
+          <h1 style={{fontSize:26,fontWeight:800,color:SC.text,margin:0}}>Live Operations Board</h1>
+          <p style={{color:SC.muted,marginTop:4,fontSize:14}}>BPR Solutions · {liveTime.toLocaleDateString("en-IN",{weekday:"long",year:"numeric",month:"long",day:"numeric"})}</p>
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:8,background:SC.card,border:`1px solid ${SC.border}`,borderRadius:10,padding:"8px 16px"}}>
+          <div style={{width:8,height:8,borderRadius:"50%",background:SC.green,animation:"pulse 2s infinite"}} />
+          <span style={{fontSize:13,color:SC.green,fontWeight:600}}>LIVE</span>
+          <span style={{fontSize:12,color:SC.muted,marginLeft:4}}>{liveTime.toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"})}</span>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:14,marginBottom:28}}>
+        {[
+          {l:"Total Staff",v:employees.length,c:SC.accent,i:"👥"},
+          {l:"Present",v:presentIds.length,c:SC.green,i:"✅"},
+          {l:"Absent",v:absentIds.length,c:SC.red,i:"❌"},
+          {l:"Active Now",v:activeNow.length,c:SC.yellow,i:"⚡"},
+          {l:"Tasks Active",v:tasks.filter(t=>t.status==="In Progress").length,c:SC.purple,i:"🔄"},
+          {l:"Completed",v:tasks.filter(t=>t.status==="Completed").length,c:SC.green,i:"🏆"},
+          {l:"Pending",v:tasks.filter(t=>t.status==="Not Started").length,c:SC.orange,i:"⏳"},
+          {l:"On Hold",v:tasks.filter(t=>t.status==="On Hold").length,c:SC.pink,i:"⏸"},
+        ].map(s=>(
+          <div key={s.l} style={{background:SC.card,border:`1px solid ${s.c}33`,borderRadius:12,padding:"16px 18px"}}>
+            <div style={{fontSize:20}}>{s.i}</div>
+            <div style={{fontSize:28,fontWeight:800,color:s.c,lineHeight:1.1,marginTop:4}}>{s.v}</div>
+            <div style={{fontSize:11,color:SC.muted,marginTop:3}}>{s.l}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Live Status Table */}
+      <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:14,overflow:"hidden",marginBottom:28}}>
+        <div style={{padding:"16px 20px",borderBottom:`1px solid ${SC.border}`,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:10}}>
+          <div style={{fontWeight:700,color:SC.text,fontSize:16}}>🔴 Live Employee Status</div>
+          <div style={{display:"flex",gap:8}}>
+            {["All","Present","Absent","Active"].map(f=>(
+              <button key={f} onClick={()=>setLiveFilter(f)} style={{padding:"6px 14px",border:"none",borderRadius:20,cursor:"pointer",fontSize:12,fontWeight:600,background:liveFilter===f?SC.accent:SC.borderLight,color:liveFilter===f?"#0B1120":SC.muted}}>{f}</button>
+            ))}
+          </div>
+        </div>
+        <table style={{width:"100%",borderCollapse:"collapse"}}>
+          <thead>
+            <tr style={{background:"#0D1829"}}>
+              {["Employee","Department","Designation","Status","Check In","Check Out","Hours","Active Task"].map(h=>(
+                <th key={h} style={{padding:"11px 16px",textAlign:"left",fontSize:11,color:SC.muted,fontWeight:600,letterSpacing:.6,whiteSpace:"nowrap"}}>{h}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {filteredLive.map((emp,i)=>{
+              const rec=todayAtt.find(a=>a.empId===emp.id);
+              const present=!!rec?.checkIn;
+              const active=present&&!rec.checkOut;
+              const empTask=tasks.find(t=>t.assignTo===emp.id&&t.status==="In Progress");
+              return(
+                <tr key={emp.id} style={{borderTop:`1px solid ${SC.border}`,background:i%2===0?"transparent":"#111E30"}}>
+                  <td style={tdSt}>
+                    <div style={{display:"flex",alignItems:"center",gap:10}}>
+                      <Avatar name={emp.name} id={emp.id} size={34} />
+                      <div>
+                        <div style={{fontWeight:600,color:SC.text,fontSize:13}}>{emp.name}</div>
+                        <div style={{fontSize:11,color:SC.muted}}>{emp.id}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td style={tdSt}><span style={{fontSize:12,color:"#94A3B8"}}>{emp.department}</span></td>
+                  <td style={tdSt}><span style={{fontSize:12,color:"#94A3B8"}}>{emp.designation}</span></td>
+                  <td style={tdSt}>
+                    {active?<Badge text="● Active" color={SC.green} pulse />:present?<Badge text="✓ Checked Out" color={SC.accent} />:<Badge text="● Absent" color={SC.red} />}
+                    {rec?.late&&<Badge text="Late" color={SC.yellow} style={{marginLeft:4}} />}
+                  </td>
+                  <td style={tdSt}>{rec?.checkIn||<span style={{color:SC.muted}}>—</span>}</td>
+                  <td style={tdSt}>{rec?.checkOut||<span style={{color:SC.muted}}>—</span>}</td>
+                  <td style={tdSt}><span style={{color:SC.accent,fontWeight:600}}>{rec?.hours?`${rec.hours}h`:"—"}</span></td>
+                  <td style={tdSt}>
+                    {empTask
+                      ?<div><div style={{fontSize:12,color:SC.yellow,fontWeight:600}}>{empTask.task}</div><div style={{fontSize:11,color:SC.muted}}>{empTask.project}</div></div>
+                      :<span style={{color:SC.muted,fontSize:12}}>—</span>
+                    }
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        {filteredLive.length===0&&<div style={{padding:32,textAlign:"center",color:SC.muted}}>No employees match this filter.</div>}
+      </div>
+
+      {/* Task Summary by Employee */}
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:20}}>
+        <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:14,padding:20}}>
+          <div style={{fontWeight:700,color:SC.text,fontSize:14,marginBottom:14}}>Task Load by Employee</div>
+          {employees.filter(e=>e.role==="employee").map(emp=>{
+            const empTasks=tasks.filter(t=>t.assignTo===emp.id);
+            const done=empTasks.filter(t=>t.status==="Completed").length;
+            const total=empTasks.length;
+            const pct=total?Math.round(done/total*100):0;
+            return(
+              <div key={emp.id} style={{marginBottom:14}}>
+                <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                  <span style={{fontSize:13,color:SC.text,fontWeight:500}}>{emp.name}</span>
+                  <span style={{fontSize:12,color:SC.muted}}>{done}/{total} done</span>
+                </div>
+                <div style={{height:6,background:SC.borderLight,borderRadius:3}}>
+                  <div style={{height:"100%",width:`${pct}%`,background:`linear-gradient(90deg,${SC.accent},${SC.green})`,borderRadius:3,transition:"width .5s"}} />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:14,padding:20}}>
+          <div style={{fontWeight:700,color:SC.text,fontSize:14,marginBottom:14}}>Overdue Tasks ⚠</div>
+          {(()=>{
+            const overdue=tasks.filter(t=>t.deadline<todayStr()&&t.status!=="Completed");
+            return overdue.length===0
+              ?<div style={{color:SC.muted,fontSize:13}}>No overdue tasks. Great work!</div>
+              :overdue.map(t=>{
+                const emp=employees.find(e=>e.id===t.assignTo);
+                return(
+                  <div key={t.id} style={{padding:"10px 0",borderBottom:`1px solid ${SC.border}`}}>
+                    <div style={{fontSize:13,fontWeight:600,color:SC.red}}>{t.task}</div>
+                    <div style={{fontSize:11,color:SC.muted,marginTop:2}}>{t.project} · {emp?.name} · Due: {t.deadline}</div>
+                  </div>
+                );
+              });
+          })()}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Employee Dashboard ────────────────────────────────────────────────────────
+function EmployeeDashboard({currentUser,todayRecord,checkIn,checkOut,myTasks,updateStatus,employees}){
+  const done=myTasks.filter(t=>t.status==="Completed").length;
+  const inProg=myTasks.filter(t=>t.status==="In Progress").length;
+  const pending=myTasks.filter(t=>t.status==="Not Started").length;
+
+  return(
+    <div>
+      <h1 style={{fontSize:24,fontWeight:800,color:SC.text,margin:"0 0 4px"}}>Good {getGreeting()}, {currentUser.name.split(" ")[0]} 👋</h1>
+      <p style={{color:SC.muted,marginBottom:24,fontSize:14}}>{new Date().toLocaleDateString("en-IN",{weekday:"long",year:"numeric",month:"long",day:"numeric"})}</p>
+
+      <CheckInBar todayRecord={todayRecord} checkIn={checkIn} checkOut={checkOut} />
+
+      <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(150px,1fr))",gap:14,margin:"24px 0"}}>
+        {[{l:"My Tasks",v:myTasks.length,c:SC.accent},{l:"In Progress",v:inProg,c:SC.yellow},{l:"Completed",v:done,c:SC.green},{l:"Pending",v:pending,c:SC.orange}].map(s=>(
+          <div key={s.l} style={{background:SC.card,border:`1px solid ${s.c}33`,borderRadius:12,padding:"16px 18px"}}>
+            <div style={{fontSize:26,fontWeight:800,color:s.c}}>{s.v}</div>
+            <div style={{fontSize:12,color:SC.muted,marginTop:3}}>{s.l}</div>
+          </div>
+        ))}
+      </div>
+
+      <div style={{fontWeight:600,color:SC.muted,fontSize:13,marginBottom:14,letterSpacing:1,textTransform:"uppercase"}}>Today's Tasks</div>
+      {myTasks.length===0
+        ?<EmptyCard msg="No tasks assigned. Check with your manager." />
+        :<div style={{display:"grid",gridTemplateColumns:"repeat(auto-fill,minmax(310px,1fr))",gap:16}}>
+          {myTasks.slice(0,4).map(t=><TaskCard key={t.id} task={t} employees={employees} isManager={false} updateStatus={updateStatus} />)}
+        </div>
+      }
+    </div>
+  );
+}
+
+// ── Check In Bar ──────────────────────────────────────────────────────────────
+function CheckInBar({todayRecord,checkIn,checkOut}){
+  return(
+    <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:12,padding:20,display:"flex",gap:16,alignItems:"center",flexWrap:"wrap"}}>
+      <div style={{flex:1,minWidth:160}}>
+        <div style={{fontSize:12,color:SC.muted,marginBottom:4}}>TODAY'S STATUS</div>
+        <div style={{fontSize:20,fontWeight:700,color:todayRecord?.checkIn?(todayRecord.checkOut?SC.accent:SC.green):SC.red}}>
+          {todayRecord?.checkIn?(todayRecord.checkOut?"✓ Checked Out":"● Working"):"Not Checked In"}
+        </div>
+        {todayRecord?.checkIn&&<div style={{fontSize:12,color:"#94A3B8",marginTop:3}}>In: {todayRecord.checkIn} {todayRecord.late&&<span style={{color:SC.yellow}}>· ⚠ Late</span>}</div>}
+        {todayRecord?.checkOut&&<div style={{fontSize:12,color:"#94A3B8"}}>Out: {todayRecord.checkOut} · <span style={{color:SC.accent}}>{todayRecord.hours}h worked</span></div>}
+      </div>
+      <div style={{display:"flex",gap:12}}>
+        <button onClick={checkIn} disabled={!!todayRecord?.checkIn} style={{padding:"12px 28px",background:!todayRecord?.checkIn?SC.green:"#1F2937",border:"none",borderRadius:8,color:"#fff",fontWeight:700,cursor:!todayRecord?.checkIn?"pointer":"not-allowed",fontSize:15,opacity:todayRecord?.checkIn?.5:1}}>Check In</button>
+        <button onClick={checkOut} disabled={!todayRecord?.checkIn||!!todayRecord?.checkOut} style={{padding:"12px 28px",background:(todayRecord?.checkIn&&!todayRecord?.checkOut)?SC.red:"#1F2937",border:"none",borderRadius:8,color:"#fff",fontWeight:700,cursor:(todayRecord?.checkIn&&!todayRecord?.checkOut)?"pointer":"not-allowed",fontSize:15,opacity:(!todayRecord?.checkIn||todayRecord?.checkOut)?.5:1}}>Check Out</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Task Board ────────────────────────────────────────────────────────────────
+function TaskBoard({tasks,employees,isManager,deleteTask,updateStatus}){
+  const cols=["Not Started","In Progress","Completed","On Hold"];
+  return(
+    <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))",gap:16}}>
+      {cols.map(col=>(
+        <div key={col} style={{background:SC.card,border:`1px solid ${STATUS_COLORS[col]}33`,borderRadius:14,overflow:"hidden"}}>
+          <div style={{padding:"12px 16px",borderBottom:`1px solid ${STATUS_COLORS[col]}44`,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <span style={{fontWeight:700,color:STATUS_COLORS[col],fontSize:13}}>{col}</span>
+            <span style={{background:STATUS_COLORS[col]+"33",color:STATUS_COLORS[col],fontSize:11,padding:"2px 8px",borderRadius:999,fontWeight:700}}>{tasks.filter(t=>t.status===col).length}</span>
+          </div>
+          <div style={{padding:12,display:"flex",flexDirection:"column",gap:10,maxHeight:480,overflowY:"auto"}}>
+            {tasks.filter(t=>t.status===col).map(t=><TaskCard key={t.id} task={t} employees={employees} isManager={isManager} deleteTask={deleteTask} updateStatus={updateStatus} compact />)}
+            {tasks.filter(t=>t.status===col).length===0&&<div style={{color:SC.muted,fontSize:12,padding:"8px 0",textAlign:"center"}}>No tasks</div>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Task Card ─────────────────────────────────────────────────────────────────
+function TaskCard({task,employees,isManager,deleteTask,updateStatus,compact}){
+  const emp=employees.find(e=>e.id===task.assignTo);
+  const overdue=task.deadline<todayStr()&&task.status!=="Completed";
+  return(
+    <div style={{background:compact?SC.surface:SC.card,border:`1px solid ${overdue?"#7F1D1D":SC.border}`,borderRadius:10,padding:compact?12:18}}>
+      <div style={{display:"flex",justifyContent:"space-between",marginBottom:6}}>
+        <span style={{fontSize:10,fontWeight:700,color:PRIORITY_C[task.priority],letterSpacing:.8,textTransform:"uppercase"}}>{task.priority}</span>
+        <span style={{fontSize:10,padding:"2px 7px",borderRadius:999,background:STATUS_COLORS[task.status]+"33",color:STATUS_COLORS[task.status],fontWeight:600}}>{task.status}</span>
+      </div>
+      <div style={{fontSize:11,color:SC.muted}}>{task.project}</div>
+      <div style={{fontSize:compact?13:16,fontWeight:700,color:SC.text,margin:"4px 0 8px",lineHeight:1.3}}>{task.task}</div>
+      {!compact&&<>
+        <div style={{fontSize:11,color:"#94A3B8",marginBottom:2}}>👤 {emp?.name||task.assignTo} · {emp?.department}</div>
+        <div style={{fontSize:11,color:overdue?SC.red:"#94A3B8",marginBottom:2}}>📅 {task.deadline}{overdue?" ⚠ Overdue":""}</div>
+        <div style={{fontSize:11,color:"#94A3B8",marginBottom:task.notes?8:0}}>🏢 Assigned by {task.assignedBy}</div>
+        {task.notes&&<div style={{fontSize:11,color:SC.muted,background:SC.borderLight,borderRadius:6,padding:"6px 10px",marginBottom:8}}>{task.notes}</div>}
+      </>}
+      {compact&&<div style={{fontSize:11,color:"#94A3B8",marginBottom:4}}>👤 {emp?.name} · 📅 {task.deadline}{overdue?" ⚠":""}</div>}
+      {!isManager&&(
+        <div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:8}}>
+          {["Not Started","In Progress","Completed","On Hold"].map(s=>(
+            <button key={s} onClick={()=>updateStatus(task.id,s)} style={{padding:"5px 9px",border:"none",borderRadius:5,cursor:"pointer",fontSize:10,fontWeight:task.status===s?700:400,background:task.status===s?STATUS_COLORS[s]:SC.borderLight,color:task.status===s?"#fff":SC.muted}}>{s}</button>
+          ))}
+        </div>
+      )}
+      {isManager&&<div style={{display:"flex",gap:5,flexWrap:"wrap",marginTop:8}}>
+        {["Not Started","In Progress","Completed","On Hold"].map(s=>(
+          <button key={s} onClick={()=>updateStatus(task.id,s)} style={{padding:"4px 8px",border:"none",borderRadius:5,cursor:"pointer",fontSize:10,fontWeight:task.status===s?700:400,background:task.status===s?STATUS_COLORS[s]:SC.borderLight,color:task.status===s?"#fff":SC.muted}}>{s}</button>
+        ))}
+        {deleteTask&&<button onClick={()=>deleteTask(task.id)} style={{padding:"4px 8px",border:"none",borderRadius:5,cursor:"pointer",fontSize:10,background:SC.red+"22",color:SC.red}}>Del</button>}
+      </div>}
+    </div>
+  );
+}
+
+// ── Attendance Table ──────────────────────────────────────────────────────────
+function AttendanceTable({rows,employees,tasks,compact}){
+  if(!rows||rows.length===0) return <EmptyCard msg="No attendance records yet." />;
+  return(
+    <div style={{background:SC.card,borderRadius:12,border:`1px solid ${SC.border}`,overflow:"hidden"}}>
+      <table style={{width:"100%",borderCollapse:"collapse"}}>
+        <thead>
+          <tr style={{background:"#0D1829"}}>
+            {["Date","Employee","Dept","Check In","Check Out","Hours","Late","Status",...(!compact?["Tasks"]:[""])].filter(Boolean).map(h=>(
+              <th key={h} style={{padding:"11px 14px",textAlign:"left",fontSize:11,color:SC.muted,fontWeight:600,letterSpacing:.5,whiteSpace:"nowrap"}}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((rec,i)=>{
+            const emp=employees.find(e=>e.id===rec.empId);
+            const et=tasks?tasks.filter(t=>t.assignTo===rec.empId&&t.createdAt===rec.date):[];
+            return(
+              <tr key={rec.id} style={{borderTop:`1px solid ${SC.border}`,background:i%2===0?"transparent":"#111E30"}}>
+                <td style={tdSt}>{rec.date}</td>
+                <td style={tdSt}><div style={{fontWeight:600,color:SC.text,fontSize:13}}>{rec.empName}</div><div style={{fontSize:11,color:SC.muted}}>{rec.empId}</div></td>
+                <td style={tdSt}><span style={{fontSize:12,color:"#94A3B8"}}>{emp?.department}</span></td>
+                <td style={tdSt}>{rec.checkIn||"—"}</td>
+                <td style={tdSt}>{rec.checkOut||"—"}</td>
+                <td style={tdSt}><span style={{color:SC.accent,fontWeight:600}}>{rec.hours?`${rec.hours}h`:"—"}</span></td>
+                <td style={tdSt}>{rec.late?<Badge text="Late" color={SC.yellow} />:<Badge text="On Time" color={SC.green} />}</td>
+                <td style={tdSt}>{rec.checkOut?<Badge text="Done" color={SC.purple} />:rec.checkIn?<Badge text="Active" color={SC.green} />:<Badge text="Absent" color={SC.red} />}</td>
+                {!compact&&<td style={tdSt}>{et.map(t=><div key={t.id} style={{marginBottom:2}}><Badge text={t.status} color={STATUS_COLORS[t.status]} /><span style={{fontSize:11,color:SC.muted,marginLeft:4}}>{t.task}</span></div>)}{et.length===0&&<span style={{color:SC.muted,fontSize:12}}>—</span>}</td>}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ── Profile Card ──────────────────────────────────────────────────────────────
+function ProfileCard({emp,tasks,attendance,todayRec}){
+  const totalHrs=attendance.filter(a=>a.hours>0).reduce((s,a)=>s+a.hours,0).toFixed(1);
+  const lateCount=attendance.filter(a=>a.late).length;
+  return(
+    <div style={{display:"grid",gridTemplateColumns:"300px 1fr",gap:20,flexWrap:"wrap"}}>
+      <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:14,padding:24}}>
+        <div style={{display:"flex",flexDirection:"column",alignItems:"center",marginBottom:20}}>
+          <Avatar name={emp.name} id={emp.id} size={80} fontSize={28} />
+          <div style={{fontWeight:800,color:SC.text,fontSize:18,marginTop:12,textAlign:"center"}}>{emp.name}</div>
+          <div style={{color:SC.accent,fontSize:13,marginTop:2}}>{emp.designation}</div>
+          <Badge text={emp.role==="manager"?"Manager":"Employee"} color={emp.role==="manager"?SC.purple:SC.accent} style={{marginTop:8}} />
+        </div>
+        {[["ID",emp.id],["Department",emp.department],["Email",emp.email],["Mobile",emp.mobile],["DOJ",emp.doj],["Address",emp.address],["Emergency",emp.emergency]].map(([k,v])=>(
+          <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"8px 0",borderBottom:`1px solid ${SC.border}`}}>
+            <span style={{fontSize:12,color:SC.muted}}>{k}</span>
+            <span style={{fontSize:12,color:SC.text,textAlign:"right",maxWidth:160,wordBreak:"break-word"}}>{v||"—"}</span>
+          </div>
+        ))}
+      </div>
+      <div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14,marginBottom:20}}>
+          {[{l:"Total Days Present",v:attendance.filter(a=>a.checkIn).length,c:SC.green},{l:"Total Hours",v:totalHrs+"h",c:SC.accent},{l:"Tasks Assigned",v:tasks.length,c:SC.purple},{l:"Tasks Completed",v:tasks.filter(t=>t.status==="Completed").length,c:SC.green},{l:"Late Marks",v:lateCount,c:SC.yellow},{l:"Avg Hours/Day",v:attendance.filter(a=>a.hours>0).length?(totalHrs/attendance.filter(a=>a.hours>0).length).toFixed(1)+"h":"—",c:SC.orange}].map(s=>(
+            <div key={s.l} style={{background:SC.card,border:`1px solid ${s.c}33`,borderRadius:10,padding:"14px 16px"}}>
+              <div style={{fontSize:24,fontWeight:800,color:s.c}}>{s.v}</div>
+              <div style={{fontSize:11,color:SC.muted,marginTop:3}}>{s.l}</div>
+            </div>
+          ))}
+        </div>
+        {todayRec&&(
+          <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:10,padding:16,marginBottom:16}}>
+            <div style={{fontSize:12,color:SC.muted,marginBottom:6}}>TODAY</div>
+            <div style={{display:"flex",gap:24}}>
+              <div><div style={{fontSize:11,color:SC.muted}}>Check In</div><div style={{fontWeight:700,color:SC.green}}>{todayRec.checkIn}</div></div>
+              {todayRec.checkOut&&<div><div style={{fontSize:11,color:SC.muted}}>Check Out</div><div style={{fontWeight:700,color:SC.accent}}>{todayRec.checkOut}</div></div>}
+              {todayRec.hours>0&&<div><div style={{fontSize:11,color:SC.muted}}>Hours</div><div style={{fontWeight:700,color:SC.text}}>{todayRec.hours}h</div></div>}
+              {todayRec.late&&<Badge text="Late" color={SC.yellow} />}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Employee Form ─────────────────────────────────────────────────────────────
+function EmpFormFields({form,setForm,isNew}){
+  const f=(k,v)=>setForm(p=>({...p,[k]:v}));
+  return(
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+      <FormField label="Employee ID *"><input value={form.id||""} onChange={e=>f("id",e.target.value)} disabled={!isNew} style={{...inputSt,opacity:isNew?1:.6}} /></FormField>
+      <FormField label="Full Name *"><input value={form.name||""} onChange={e=>f("name",e.target.value)} placeholder="Full name" style={inputSt} /></FormField>
+      <FormField label="Designation"><input value={form.designation||""} onChange={e=>f("designation",e.target.value)} placeholder="e.g. GIS Engineer" style={inputSt} /></FormField>
+      <FormField label="Department">
+        <select value={form.department||"GIS"} onChange={e=>f("department",e.target.value)} style={inputSt}>
+          {DEPTS.map(d=><option key={d}>{d}</option>)}
+        </select>
+      </FormField>
+      <FormField label="Role">
+        <select value={form.role||"employee"} onChange={e=>f("role",e.target.value)} style={inputSt}>
+          <option value="employee">Employee</option>
+          <option value="manager">Manager</option>
+        </select>
+      </FormField>
+      <FormField label="Date of Joining"><input type="date" value={form.doj||""} onChange={e=>f("doj",e.target.value)} style={inputSt} /></FormField>
+      <FormField label="Email" span={2}><input type="email" value={form.email||""} onChange={e=>f("email",e.target.value)} placeholder="email@bprsolutions.in" style={inputSt} /></FormField>
+      <FormField label="Mobile"><input value={form.mobile||""} onChange={e=>f("mobile",e.target.value)} placeholder="10-digit mobile" style={inputSt} /></FormField>
+      <FormField label="Emergency Contact"><input value={form.emergency||""} onChange={e=>f("emergency",e.target.value)} placeholder="Emergency number" style={inputSt} /></FormField>
+      <FormField label="Address" span={2}><input value={form.address||""} onChange={e=>f("address",e.target.value)} placeholder="City, State" style={inputSt} /></FormField>
+      <FormField label={isNew?"Password *":"New Password"} span={2}><input type="password" value={form.password||""} onChange={e=>f("password",e.target.value)} placeholder={isNew?"Set login password":"Leave blank to keep current"} style={inputSt} /></FormField>
+    </div>
+  );
+}
+
+// ── Sidebar ───────────────────────────────────────────────────────────────────
+function Sidebar({currentUser,view,setView,logout,isManager,liveTime}){
+  const navManager=[
+    {id:"dashboard",i:"📊",l:"Live Dashboard"},
+    {id:"attendance",i:"🕐",l:"Attendance"},
+    {id:"tasks",i:"📋",l:"Work Allocation"},
+    {id:"employees",i:"👥",l:"Employees"},
+    {id:"reports",i:"📁",l:"Reports & Export"},
+    {id:"profile",i:"👤",l:"My Profile"},
+  ];
+  const navEmployee=[
+    {id:"dashboard",i:"🏠",l:"Dashboard"},
+    {id:"workstation",i:"💻",l:"My Workstation"},
+    {id:"attendance",i:"🕐",l:"Attendance"},
+    {id:"tasks",i:"📋",l:"All Tasks"},
+    {id:"profile",i:"👤",l:"My Profile"},
+  ];
+  const nav=isManager?navManager:navEmployee;
+  return(
+    <div style={{width:230,minHeight:"100vh",background:"#0D1829",borderRight:`1px solid ${SC.border}`,display:"flex",flexDirection:"column",flexShrink:0}}>
+      <div style={{padding:"24px 20px 18px",borderBottom:`1px solid ${SC.border}`}}>
+        <div style={{fontSize:18,fontWeight:800,color:SC.accent,letterSpacing:.5}}>BPR Solutions</div>
+        <div style={{fontSize:11,color:SC.muted,marginTop:2}}>Workforce Portal</div>
+      </div>
+      <div style={{padding:"12px 10px",flex:1}}>
+        {nav.map(n=>(
+          <button key={n.id} onClick={()=>setView(n.id)} style={{width:"100%",textAlign:"left",padding:"10px 12px",borderRadius:8,border:"none",cursor:"pointer",marginBottom:2,background:view===n.id?"#1E3A5F":"transparent",color:view===n.id?SC.accent:"#94A3B8",fontSize:14,fontWeight:view===n.id?700:400,display:"flex",alignItems:"center",gap:10,transition:"background .15s"}}>
+            <span style={{fontSize:16}}>{n.i}</span>{n.l}
+          </button>
+        ))}
+      </div>
+      <div style={{padding:"16px 20px",borderTop:`1px solid ${SC.border}`}}>
+        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:12}}>
+          <Avatar name={currentUser.name} id={currentUser.id} size={36} />
+          <div>
+            <div style={{fontSize:13,fontWeight:600,color:SC.text,lineHeight:1.2}}>{currentUser.name}</div>
+            <div style={{fontSize:10,color:SC.accent,textTransform:"uppercase",letterSpacing:.8}}>{currentUser.role}</div>
+          </div>
+        </div>
+        <button onClick={logout} style={{width:"100%",padding:"8px",background:"#7F1D1D33",border:"1px solid #7F1D1D",borderRadius:6,color:"#FCA5A5",cursor:"pointer",fontSize:13,fontWeight:600}}>Sign Out</button>
+      </div>
+    </div>
+  );
+}
+
+// ── Login Screen ──────────────────────────────────────────────────────────────
+function LoginScreen({loginForm,setLoginForm,login,err,setErr}){
+  return(
+    <div style={{minHeight:"100vh",background:SC.bg,display:"flex",fontFamily:"'Inter',system-ui,sans-serif"}}>
+      {/* Left panel */}
+      <div style={{flex:1,display:"flex",flexDirection:"column",justifyContent:"center",alignItems:"center",padding:40,background:"linear-gradient(135deg,#0B1120 0%,#0D1B2E 100%)"}}>
+        <div style={{maxWidth:420,width:"100%"}}>
+          <div style={{marginBottom:36,textAlign:"center"}}>
+            <div style={{width:64,height:64,borderRadius:16,background:SC.accent+"22",border:`2px solid ${SC.accent}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:28,margin:"0 auto 16px"}}>🏢</div>
+            <div style={{fontSize:30,fontWeight:800,color:SC.accent}}>BPR Solutions</div>
+            <div style={{color:SC.muted,marginTop:4,fontSize:15}}>Employee Attendance & Workforce Portal</div>
+          </div>
+          <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:16,padding:32}}>
+            <div style={{fontSize:18,fontWeight:700,color:SC.text,marginBottom:20}}>Sign In to Your Account</div>
+            <FormField label="Employee ID">
+              <input value={loginForm.id} onChange={e=>{setLoginForm(p=>({...p,id:e.target.value}));setErr("");}} placeholder="e.g. EMP001" style={inputSt} />
+            </FormField>
+            <div style={{height:12}} />
+            <FormField label="Password">
+              <input type="password" value={loginForm.password} onChange={e=>{setLoginForm(p=>({...p,password:e.target.value}));setErr("");}} onKeyDown={e=>e.key==="Enter"&&login()} placeholder="Enter your password" style={inputSt} />
+            </FormField>
+            {err&&<div style={{color:SC.red,fontSize:13,marginTop:12,padding:"10px 12px",background:"#7F1D1D22",borderRadius:6,border:"1px solid #7F1D1D44"}}>{err}</div>}
+            <button onClick={login} style={{marginTop:20,width:"100%",padding:"13px",background:SC.accent,border:"none",borderRadius:8,color:"#0B1120",fontWeight:800,cursor:"pointer",fontSize:16,letterSpacing:.3}}>Sign In →</button>
+          </div>
+          <div style={{marginTop:20,background:SC.card,border:`1px solid ${SC.border}`,borderRadius:12,padding:16}}>
+            <div style={{fontSize:12,color:SC.muted,marginBottom:8,fontWeight:600}}>DEMO CREDENTIALS</div>
+            {[
+              {id:"EMP001",name:"Jaswanth Kumar",role:"Manager",pw:"admin123"},
+              {id:"EMP002",name:"Priya Sharma",role:"Employee",pw:"priya123"},
+              {id:"EMP003",name:"Ravi Teja",role:"Employee",pw:"ravi123"},
+            ].map(e=>(
+              <div key={e.id} style={{display:"flex",justifyContent:"space-between",padding:"5px 0",borderBottom:`1px solid ${SC.border}`}}>
+                <span style={{fontSize:12,color:"#94A3B8"}}>{e.id} · {e.name}</span>
+                <span style={{fontSize:11,color:SC.accent}}>{e.pw}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+      {/* Right panel */}
+      <div style={{width:360,background:"linear-gradient(160deg,#1E3A5F 0%,#0D1829 100%)",display:"flex",flexDirection:"column",justifyContent:"center",padding:40}}>
+        {["Manager Live Dashboard","Employee Workstation","Auto Excel Export","Attendance Tracking","Work Allocation","Real-time Status Board"].map((f,i)=>(
+          <div key={f} style={{display:"flex",alignItems:"center",gap:14,marginBottom:20}}>
+            <div style={{width:36,height:36,borderRadius:8,background:SC.accent+"22",border:`1px solid ${SC.accent}44`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16}}>
+              {["📊","💻","📥","🕐","📋","🔴"][i]}
+            </div>
+            <span style={{color:"#94A3B8",fontSize:14}}>{f}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ── Shared Components ─────────────────────────────────────────────────────────
+function Avatar({name,id,size=40,fontSize}){
+  return <div style={{width:size,height:size,borderRadius:"50%",background:avatarColor(id),display:"flex",alignItems:"center",justifyContent:"center",fontSize:fontSize||size*0.38,fontWeight:700,color:"#fff",flexShrink:0}}>{initials(name)}</div>;
+}
+function Badge({text,color,pulse,style:s}){
+  return <span style={{display:"inline-flex",alignItems:"center",gap:4,padding:"3px 9px",borderRadius:999,background:color+"22",color,fontSize:11,fontWeight:600,...s}}>{text}</span>;
+}
+function Btn({label,onClick,color,textColor,small}){
+  return <button onClick={onClick} style={{padding:small?"7px 12px":"11px 20px",background:color,border:"none",borderRadius:7,color:textColor,fontWeight:700,cursor:"pointer",fontSize:small?12:14,whiteSpace:"nowrap"}}>{label}</button>;
+}
+function SectionHeader({title,sub}){
+  return <div style={{marginBottom:0}}><h2 style={{fontSize:22,fontWeight:800,color:SC.text,margin:0}}>{title}</h2>{sub&&<p style={{color:SC.muted,marginTop:4,fontSize:13,marginBottom:0}}>{sub}</p>}</div>;
+}
+function Modal({title,onClose,children,wide}){
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.75)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:16,padding:28,width:wide?680:460,maxWidth:"95vw",maxHeight:"90vh",overflowY:"auto"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:20}}>
+          <div style={{fontSize:18,fontWeight:700,color:SC.text}}>{title}</div>
+          <button onClick={onClose} style={{background:"none",border:"none",color:SC.muted,cursor:"pointer",fontSize:22,lineHeight:1}}>✕</button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+function FormField({label,children,span}){
+  return <div style={{gridColumn:span===2?"1 / -1":"auto",marginBottom:4}}><label style={{fontSize:12,color:"#94A3B8",display:"block",marginBottom:5,fontWeight:500}}>{label}</label>{children}</div>;
+}
+function EmptyCard({msg}){
+  return <div style={{background:SC.card,border:`1px solid ${SC.border}`,borderRadius:12,padding:"32px",textAlign:"center",color:SC.muted,fontSize:14}}>{msg}</div>;
+}
+function getGreeting(){ const h=new Date().getHours(); return h<12?"morning":h<17?"afternoon":"evening"; }
+
+const inputSt={width:"100%",padding:"10px 12px",background:SC.bg,border:`1px solid ${SC.border}`,borderRadius:8,color:SC.text,fontSize:14,outline:"none",boxSizing:"border-box"};
+const tdSt={padding:"11px 14px",fontSize:13,color:"#CBD5E1",verticalAlign:"middle"};
+
+import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+)
+
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "vite": "^5.4.1"
+  }
+}
+
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+
+export default defineConfig({
+  plugins: [react()],
+})
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BPR Solutions — Attendance</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
